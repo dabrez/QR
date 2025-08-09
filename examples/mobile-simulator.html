@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mobile QR Scanner Simulator</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            max-width: 400px;
+            margin: 0 auto;
+            padding: 20px;
+            background: #f0f0f0;
+        }
+        .phone {
+            background: white;
+            border-radius: 20px;
+            padding: 20px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.2);
+        }
+        .header {
+            text-align: center;
+            margin-bottom: 30px;
+        }
+        .scanner {
+            border: 2px dashed #ccc;
+            border-radius: 12px;
+            padding: 40px 20px;
+            text-align: center;
+            margin: 20px 0;
+            background: #fafafa;
+        }
+        .input-group {
+            margin: 15px 0;
+        }
+        label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: 500;
+        }
+        input, textarea {
+            width: 100%;
+            padding: 12px;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            font-size: 16px;
+            box-sizing: border-box;
+        }
+        button {
+            width: 100%;
+            padding: 15px;
+            margin: 10px 0;
+            border: none;
+            border-radius: 8px;
+            font-size: 16px;
+            font-weight: 500;
+            cursor: pointer;
+        }
+        .btn-primary { background: #007bff; color: white; }
+        .btn-success { background: #28a745; color: white; }
+        .btn-danger { background: #dc3545; color: white; }
+        .btn-secondary { background: #6c757d; color: white; }
+        button:hover { opacity: 0.9; }
+        button:disabled { background: #ccc; cursor: not-allowed; }
+        .status {
+            padding: 15px;
+            margin: 15px 0;
+            border-radius: 8px;
+            text-align: center;
+            font-weight: 500;
+        }
+        .status.info { background: #d1ecf1; border: 1px solid #bee5eb; }
+        .status.success { background: #d4edda; border: 1px solid #c3e6cb; }
+        .status.warning { background: #fff3cd; border: 1px solid #ffeaa7; }
+        .status.error { background: #f8d7da; border: 1px solid #f5c6cb; }
+        .auth-flow {
+            display: none;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            padding: 20px;
+            margin: 15px 0;
+            background: #f9f9f9;
+        }
+        .logs {
+            background: #f8f9fa;
+            border: 1px solid #e9ecef;
+            border-radius: 6px;
+            padding: 10px;
+            margin: 15px 0;
+            max-height: 200px;
+            overflow-y: auto;
+            font-family: monospace;
+            font-size: 12px;
+        }
+    </style>
+</head>
+<body>
+    <div class="phone">
+        <div class="header">
+            <h2>📱 Mobile QR Scanner</h2>
+            <p>Simulate scanning a QR code for authentication</p>
+        </div>
+
+        <div id="scanner-section">
+            <div class="scanner">
+                <h3>🔍 QR Code Scanner</h3>
+                <p>Enter QR code data below or paste from clipboard</p>
+            </div>
+
+            <div class="input-group">
+                <label for="qr-data">QR Code Data:</label>
+                <textarea id="qr-data" rows="4" placeholder='{"sessionId":"123e4567-e89b-12d3-a456-426614174000","timestamp":1234567890,"service":"auth","version":"1.0"}'></textarea>
+            </div>
+
+            <button class="btn-primary" onclick="scanQR()">Scan QR Code</button>
+            <button class="btn-secondary" onclick="pasteFromClipboard()">Paste from Clipboard</button>
+        </div>
+
+        <div id="auth-section" class="auth-flow">
+            <h3>Authentication Request</h3>
+            <div id="auth-info"></div>
+            
+            <div class="input-group">
+                <label for="user-token">User OAuth Token (simulate logged in user):</label>
+                <input type="text" id="user-token" placeholder="user-oauth-token-123" value="demo-user-token-12345">
+            </div>
+
+            <button class="btn-success" onclick="confirmAuth()">✅ Approve Authentication</button>
+            <button class="btn-danger" onclick="denyAuth()">❌ Deny Authentication</button>
+        </div>
+
+        <div id="status" class="status info">
+            Ready to scan QR code
+        </div>
+
+        <div class="logs">
+            <div id="logs"></div>
+        </div>
+
+        <div style="margin-top: 30px; text-align: center;">
+            <small>
+                <a href="#" onclick="generateSampleQR()">Generate Sample QR Data</a> | 
+                <a href="#" onclick="clearLogs()">Clear Logs</a>
+            </small>
+        </div>
+    </div>
+
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+    <script>
+        let socket = null;
+        let currentSession = null;
+
+        const API_BASE = 'http://localhost:3000/api';
+
+        function log(message) {
+            const logs = document.getElementById('logs');
+            const timestamp = new Date().toLocaleTimeString();
+            logs.innerHTML += `<div>[${timestamp}] ${message}</div>`;
+            logs.scrollTop = logs.scrollHeight;
+        }
+
+        function updateStatus(className, message) {
+            const statusDiv = document.getElementById('status');
+            statusDiv.className = `status ${className}`;
+            statusDiv.textContent = message;
+        }
+
+        async function pasteFromClipboard() {
+            try {
+                const text = await navigator.clipboard.readText();
+                document.getElementById('qr-data').value = text;
+                log('QR data pasted from clipboard');
+            } catch (error) {
+                log('Failed to read from clipboard: ' + error.message);
+            }
+        }
+
+        function generateSampleQR() {
+            const sampleData = {
+                sessionId: generateUUID(),
+                timestamp: Date.now(),
+                service: 'auth',
+                version: '1.0'
+            };
+            document.getElementById('qr-data').value = JSON.stringify(sampleData, null, 2);
+            log('Sample QR data generated');
+        }
+
+        function generateUUID() {
+            return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+                var r = Math.random() * 16 | 0, v = c == 'x' ? r : (r & 0x3 | 0x8);
+                return v.toString(16);
+            });
+        }
+
+        async function scanQR() {
+            const qrData = document.getElementById('qr-data').value.trim();
+            
+            if (!qrData) {
+                updateStatus('error', 'Please enter QR code data');
+                return;
+            }
+
+            try {
+                log('Validating QR code...');
+                updateStatus('info', 'Validating QR code...');
+
+                // First validate the QR code
+                const validateResponse = await fetch(`${API_BASE}/qr/validate`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ qrData })
+                });
+
+                if (!validateResponse.ok) {
+                    const error = await validateResponse.json();
+                    throw new Error(error.error || 'QR validation failed');
+                }
+
+                const validation = await validateResponse.json();
+                currentSession = validation.sessionId;
+
+                log(`QR code validated for session: ${currentSession}`);
+                updateStatus('success', 'QR code validated! Connecting...');
+
+                // Connect to WebSocket and notify about scan
+                connectWebSocket();
+
+            } catch (error) {
+                log(`QR validation error: ${error.message}`);
+                updateStatus('error', error.message);
+            }
+        }
+
+        function connectWebSocket() {
+            if (socket) {
+                socket.disconnect();
+            }
+
+            socket = io('http://localhost:3000');
+            
+            socket.on('connect', () => {
+                log('Connected to WebSocket');
+                
+                // Emit mobile scan event
+                socket.emit('mobile-scan', { 
+                    sessionId: currentSession,
+                    userAgent: navigator.userAgent 
+                });
+            });
+
+            socket.on('scan-successful', (data) => {
+                log('Scan successful! Showing authentication options...');
+                updateStatus('success', 'Scan successful! Please authenticate...');
+                
+                document.getElementById('auth-info').innerHTML = `
+                    <p><strong>Session ID:</strong> ${data.sessionId}</p>
+                    <p><strong>Requesting authentication for a web browser</strong></p>
+                `;
+                
+                document.getElementById('auth-section').style.display = 'block';
+            });
+
+            socket.on('auth-confirmation-sent', (data) => {
+                log('Authentication confirmation sent to browser');
+                updateStatus('success', 'Authentication approved! Browser should now be logged in.');
+                document.getElementById('auth-section').style.display = 'none';
+            });
+
+            socket.on('auth-denial-sent', (data) => {
+                log('Authentication denial sent to browser');
+                updateStatus('warning', 'Authentication denied. Browser login cancelled.');
+                document.getElementById('auth-section').style.display = 'none';
+            });
+
+            socket.on('error', (data) => {
+                log(`WebSocket error: ${data.message}`);
+                updateStatus('error', data.message);
+                document.getElementById('auth-section').style.display = 'none';
+            });
+
+            socket.on('disconnect', () => {
+                log('Disconnected from WebSocket');
+            });
+        }
+
+        function confirmAuth() {
+            if (!socket || !currentSession) {
+                updateStatus('error', 'No active session');
+                return;
+            }
+
+            const userToken = document.getElementById('user-token').value.trim();
+            
+            if (!userToken) {
+                updateStatus('error', 'Please enter a user token');
+                return;
+            }
+
+            log('Confirming authentication...');
+            updateStatus('info', 'Confirming authentication...');
+            
+            socket.emit('confirm-auth', { 
+                sessionId: currentSession,
+                userToken: userToken 
+            });
+        }
+
+        function denyAuth() {
+            if (!socket || !currentSession) {
+                updateStatus('error', 'No active session');
+                return;
+            }
+
+            log('Denying authentication...');
+            updateStatus('warning', 'Denying authentication...');
+            
+            socket.emit('deny-auth', { 
+                sessionId: currentSession 
+            });
+        }
+
+        function clearLogs() {
+            document.getElementById('logs').innerHTML = '';
+        }
+
+        // Initialize
+        log('Mobile QR Scanner Simulator loaded');
+        updateStatus('info', 'Ready to scan QR code');
+    </script>
+</body>
+</html>

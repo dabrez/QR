@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>QR Code Authentication Demo</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            background: #f5f5f5;
+        }
+        .container {
+            background: white;
+            padding: 30px;
+            border-radius: 12px;
+            box-shadow: 0 2px 12px rgba(0,0,0,0.1);
+        }
+        .qr-container {
+            text-align: center;
+            margin: 20px 0;
+        }
+        .qr-code {
+            border: 2px solid #e0e0e0;
+            border-radius: 8px;
+            display: inline-block;
+            padding: 20px;
+            background: white;
+        }
+        .status {
+            padding: 15px;
+            margin: 20px 0;
+            border-radius: 8px;
+            font-weight: 500;
+        }
+        .status.pending { background: #fff3cd; border: 1px solid #ffeaa7; }
+        .status.scanned { background: #d4edda; border: 1px solid #c3e6cb; }
+        .status.authenticated { background: #d1ecf1; border: 1px solid #bee5eb; }
+        .status.error { background: #f8d7da; border: 1px solid #f5c6cb; }
+        .user-info {
+            background: #e7f3ff;
+            padding: 20px;
+            border-radius: 8px;
+            margin: 20px 0;
+        }
+        button {
+            background: #007bff;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 16px;
+        }
+        button:hover { background: #0056b3; }
+        button:disabled { background: #ccc; cursor: not-allowed; }
+        .logs {
+            background: #f8f9fa;
+            border: 1px solid #e9ecef;
+            border-radius: 6px;
+            padding: 15px;
+            margin: 20px 0;
+            max-height: 300px;
+            overflow-y: auto;
+            font-family: monospace;
+            font-size: 14px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>QR Code Authentication Demo</h1>
+        
+        <div id="login-section">
+            <p>Click the button below to generate a QR code for authentication.</p>
+            <button id="generate-qr" onclick="generateQR()">Generate QR Code</button>
+        </div>
+
+        <div id="qr-section" style="display: none;">
+            <h3>Scan this QR code with your mobile device:</h3>
+            <div class="qr-container">
+                <div class="qr-code">
+                    <img id="qr-image" src="" alt="QR Code" style="max-width: 256px;">
+                </div>
+            </div>
+            <div id="status" class="status pending">
+                Waiting for scan...
+            </div>
+            <button onclick="resetAuth()">Generate New QR Code</button>
+        </div>
+
+        <div id="authenticated-section" style="display: none;">
+            <h3>✅ Authentication Successful!</h3>
+            <div id="user-info" class="user-info"></div>
+            <button onclick="resetAuth()">Login Again</button>
+            <button onclick="testAPI()">Test API with Token</button>
+        </div>
+
+        <div class="logs">
+            <h4>Event Log:</h4>
+            <div id="logs"></div>
+        </div>
+    </div>
+
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+    <script>
+        let socket = null;
+        let currentSession = null;
+        let authToken = null;
+
+        const API_BASE = 'http://localhost:3000/api';
+
+        function log(message) {
+            const logs = document.getElementById('logs');
+            const timestamp = new Date().toLocaleTimeString();
+            logs.innerHTML += `<div>[${timestamp}] ${message}</div>`;
+            logs.scrollTop = logs.scrollHeight;
+        }
+
+        function updateStatus(status, message) {
+            const statusDiv = document.getElementById('status');
+            statusDiv.className = `status ${status}`;
+            statusDiv.textContent = message;
+        }
+
+        async function generateQR() {
+            try {
+                log('Generating QR code...');
+                
+                const response = await fetch(`${API_BASE}/qr/generate`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    }
+                });
+
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+
+                const data = await response.json();
+                currentSession = data.sessionId;
+                
+                document.getElementById('qr-image').src = data.qrCode;
+                document.getElementById('login-section').style.display = 'none';
+                document.getElementById('qr-section').style.display = 'block';
+                document.getElementById('authenticated-section').style.display = 'none';
+                
+                updateStatus('pending', 'Waiting for scan...');
+                log(`QR code generated for session: ${currentSession}`);
+                
+                connectWebSocket();
+                
+            } catch (error) {
+                log(`Error generating QR code: ${error.message}`);
+                updateStatus('error', 'Failed to generate QR code');
+            }
+        }
+
+        function connectWebSocket() {
+            if (socket) {
+                socket.disconnect();
+            }
+
+            socket = io('http://localhost:3000');
+            
+            socket.on('connect', () => {
+                log('Connected to WebSocket');
+                socket.emit('join-qr-session', { sessionId: currentSession });
+            });
+
+            socket.on('joined-session', (data) => {
+                log(`Joined session: ${data.sessionId}`);
+            });
+
+            socket.on('qr-scanned', (data) => {
+                log('QR code was scanned!');
+                updateStatus('scanned', 'QR code scanned! Waiting for authentication...');
+            });
+
+            socket.on('auth-confirmed', (data) => {
+                log('Authentication confirmed! Exchanging for token...');
+                updateStatus('authenticated', 'Authentication confirmed!');
+                exchangeToken();
+            });
+
+            socket.on('auth-denied', (data) => {
+                log('Authentication was denied');
+                updateStatus('error', 'Authentication denied by user');
+            });
+
+            socket.on('oauth-completed', (data) => {
+                log('OAuth authentication completed');
+                updateStatus('authenticated', 'OAuth authentication completed!');
+                exchangeToken();
+            });
+
+            socket.on('error', (data) => {
+                log(`WebSocket error: ${data.message}`);
+                updateStatus('error', data.message);
+            });
+
+            socket.on('disconnect', () => {
+                log('Disconnected from WebSocket');
+            });
+        }
+
+        async function exchangeToken() {
+            try {
+                log('Exchanging session for JWT token...');
+                
+                const response = await fetch(`${API_BASE}/auth/exchange`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ sessionId: currentSession })
+                });
+
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+
+                const data = await response.json();
+                authToken = data.token;
+                
+                document.getElementById('qr-section').style.display = 'none';
+                document.getElementById('authenticated-section').style.display = 'block';
+                
+                const userInfo = document.getElementById('user-info');
+                userInfo.innerHTML = `
+                    <h4>User Information:</h4>
+                    <p><strong>User ID:</strong> ${data.user.id}</p>
+                    <p><strong>Username:</strong> ${data.user.username}</p>
+                    <p><strong>Email:</strong> ${data.user.email}</p>
+                    <p><strong>Token expires in:</strong> ${data.expiresIn}</p>
+                `;
+                
+                log('Token exchange successful!');
+                
+            } catch (error) {
+                log(`Error exchanging token: ${error.message}`);
+                updateStatus('error', 'Failed to exchange token');
+            }
+        }
+
+        async function testAPI() {
+            if (!authToken) {
+                log('No auth token available');
+                return;
+            }
+
+            try {
+                log('Testing API with JWT token...');
+                
+                const response = await fetch(`${API_BASE}/auth/verify`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${authToken}`
+                    },
+                    body: JSON.stringify({ token: authToken })
+                });
+
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+
+                const data = await response.json();
+                log(`API test successful! Token is valid for user: ${data.user.username}`);
+                
+            } catch (error) {
+                log(`API test failed: ${error.message}`);
+            }
+        }
+
+        function resetAuth() {
+            if (socket) {
+                socket.disconnect();
+                socket = null;
+            }
+            
+            currentSession = null;
+            authToken = null;
+            
+            document.getElementById('login-section').style.display = 'block';
+            document.getElementById('qr-section').style.display = 'none';
+            document.getElementById('authenticated-section').style.display = 'none';
+            
+            log('Authentication reset');
+        }
+
+        // Initialize
+        log('QR Code Authentication Demo loaded');
+    </script>
+</body>
+</html>
